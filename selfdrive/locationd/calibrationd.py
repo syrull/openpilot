@@ -33,6 +33,7 @@ INPUTS_NEEDED = 5   # Minimum blocks needed for valid calibration
 INPUTS_WANTED = 50   # We want a little bit more than we need for stability
 MAX_ALLOWED_YAW_SPREAD = np.radians(2)
 MAX_ALLOWED_PITCH_SPREAD = np.radians(4)
+MAX_RECAL_RETRIES = 3  # max auto-recalibrations before requiring manual remount
 RPY_INIT = np.array([0.0,0.0,0.0])
 WIDE_FROM_DEVICE_EULER_INIT = np.array([0.0, 0.0, 0.0])
 HEIGHT_INIT = np.array([1.22])
@@ -65,6 +66,7 @@ class Calibrator:
     self.param_put = param_put
 
     self.not_car = False
+    self.invalid_count = 0
 
     # Read saved calibration
     self.params = Params()
@@ -154,6 +156,7 @@ class Calibrator:
         self.cal_status = log.LiveCalibrationData.Status.uncalibrated
     elif is_calibration_valid(self.rpy):
       self.cal_status = log.LiveCalibrationData.Status.calibrated
+      self.invalid_count = 0
     else:
       self.cal_status = log.LiveCalibrationData.Status.invalid
 
@@ -164,6 +167,16 @@ class Calibrator:
     if spread_too_high and self.cal_status == log.LiveCalibrationData.Status.calibrated:
       self.reset(self.rpys[self.block_idx - 1], valid_blocks=1, smooth_from=self.rpy)
       self.cal_status = log.LiveCalibrationData.Status.recalibrating
+
+    # If calibration is invalid (outside pitch/yaw limits), auto-recalibrate instead of
+    # requiring a manual remount. This helps on bumpy roads where vibrations can push
+    # the calibration outside valid bounds temporarily. After MAX_RECAL_RETRIES attempts,
+    # stay invalid so the user sees the "Remount Device" message.
+    if self.cal_status == log.LiveCalibrationData.Status.invalid:
+      self.invalid_count += 1
+      if self.invalid_count <= MAX_RECAL_RETRIES:
+        self.reset(RPY_INIT, valid_blocks=0, smooth_from=self.rpy)
+        self.cal_status = log.LiveCalibrationData.Status.recalibrating
 
     write_this_cycle = (self.idx == 0) and (self.block_idx % (INPUTS_WANTED//5) == 5)
     if self.param_put and write_this_cycle:
