@@ -110,3 +110,28 @@ class TestCalibrationd:
     assert c.valid_blocks == 1
     assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, MAX_ALLOWED_YAW_SPREAD*1.1], atol=1e-2)
+
+
+  def test_calibration_auto_recalibrate_on_invalid(self):
+    # Simulate calibration drifting outside valid pitch limits (e.g. bumpy road)
+    c = Calibrator(param_put=False)
+    process_messages(c, [0.0, 0.3, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+    # Should auto-recalibrate instead of staying invalid
+    assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
+    assert c.valid_blocks == 0
+
+    # Recovery: feed good data, should become calibrated again
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
+    assert c.cal_status == log.LiveCalibrationData.Status.calibrated
+    np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=5e-2)
+
+    # Same test with extreme yaw
+    c = Calibrator(param_put=False)
+    process_messages(c, [0.0, 0.0, 0.2], BLOCK_SIZE * INPUTS_NEEDED)
+    assert c.cal_status == log.LiveCalibrationData.Status.recalibrating
+    assert c.valid_blocks == 0
+
+    # Recovery from yaw-based invalid
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
+    assert c.cal_status == log.LiveCalibrationData.Status.calibrated
+    np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=5e-2)
