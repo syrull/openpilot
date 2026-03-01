@@ -6,7 +6,8 @@ import cereal.messaging as messaging
 from cereal import log
 from openpilot.common.params import Params
 from openpilot.selfdrive.locationd.calibrationd import Calibrator, INPUTS_NEEDED, INPUTS_WANTED, BLOCK_SIZE, MIN_SPEED_FILTER, \
-                                                         MAX_YAW_RATE_FILTER, SMOOTH_CYCLES, HEIGHT_INIT, MAX_ALLOWED_PITCH_SPREAD, MAX_ALLOWED_YAW_SPREAD
+                                                         MAX_YAW_RATE_FILTER, SMOOTH_CYCLES, HEIGHT_INIT, MAX_ALLOWED_PITCH_SPREAD, MAX_ALLOWED_YAW_SPREAD, \
+                                                         MAX_RECAL_RETRIES
 
 
 def process_messages(c, cam_odo_calib, cycles,
@@ -124,6 +125,7 @@ class TestCalibrationd:
     process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
     assert c.cal_status == log.LiveCalibrationData.Status.calibrated
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=5e-2)
+    assert c.invalid_count == 0  # counter resets on valid calibration
 
     # Same test with extreme yaw
     c = Calibrator(param_put=False)
@@ -135,3 +137,26 @@ class TestCalibrationd:
     process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
     assert c.cal_status == log.LiveCalibrationData.Status.calibrated
     np.testing.assert_allclose(c.rpy, [0.0, 0.0, 0.0], atol=5e-2)
+
+
+  def test_calibration_auto_recalibrate_gives_up(self):
+    # After MAX_RECAL_RETRIES, auto-recalibration should stop and stay invalid
+    c = Calibrator(param_put=False)
+
+    for i in range(MAX_RECAL_RETRIES):
+      # Feed bad data to trigger invalid calibration
+      process_messages(c, [0.0, 0.3, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+      # Should auto-recalibrate (retry i+1)
+      assert c.cal_status == log.LiveCalibrationData.Status.recalibrating, f"retry {i+1}: expected recalibrating"
+      assert c.invalid_count == i + 1
+
+    # One more invalid should exceed retries and stay invalid
+    process_messages(c, [0.0, 0.3, 0.0], BLOCK_SIZE * INPUTS_NEEDED)
+    assert c.cal_status == log.LiveCalibrationData.Status.invalid
+    assert c.invalid_count == MAX_RECAL_RETRIES + 1
+
+    # But if we manage to get valid calibration, counter resets
+    c.invalid_count = 0  # simulate manual reset / remount
+    process_messages(c, [0.0, 0.0, 0.0], BLOCK_SIZE * (INPUTS_NEEDED + 1))
+    assert c.cal_status == log.LiveCalibrationData.Status.calibrated
+    assert c.invalid_count == 0
